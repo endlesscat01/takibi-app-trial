@@ -71,8 +71,8 @@ background:radial-gradient(circle farthest-corner at 50% 64%,rgba(255,128,36,.3)
 </head>
 <body>
 <div class="trial-gate" id="trialGate" role="alertdialog" aria-modal="true" aria-labelledby="trialGateTitle">
-  <h1 id="trialGateTitle">体験版の期間が終了しました</h1>
-  <p>3日間ご利用いただき、ありがとうございました。<br>この端末では、体験版を<br>もう一度起動することはできません。</p>
+  <h1 id="trialGateTitle">体験版の利用回数が終了しました</h1>
+  <p>10回ご利用いただき、ありがとうございました。<br>この端末では、体験版を<br>もう一度起動することはできません。</p>
   <a id="trialBuy" href="#" target="_blank" rel="noopener" hidden>製品版について</a>
 </div>
 <main class="app" id="app">
@@ -90,25 +90,24 @@ background:radial-gradient(circle farthest-corner at 50% 64%,rgba(255,128,36,.3)
 </main>
 
 <script>
-/* ========== 3日間トライアル ==========
-   初回起動日時を端末内の複数の保存場所(localStorage / Cookie / IndexedDB / Cache Storage)に記録し、
-   起動のたびに全てを照合する。どれか1つが消されても残りから復元し、最も古い初回起動日時を採用する。
-   端末の時計を戻しても、最後に起動した日時より前には戻らないので期間は延びない。 */
+/* ========== 起動回数トライアル ==========
+   起動回数を端末内の複数の保存場所(localStorage / Cookie / IndexedDB / Cache Storage)に記録し、
+   起動のたびに全てを照合する。どれか1つが消されても残りから復元し、最も大きい回数を採用する。
+   同じ画面での再読み込みは1回に数え、アプリを開き直したとき(新しいセッション)に1回数える。 */
 window.TRIAL = (() => {
-  const DAYS = 3;                         // 体験期間(日)
+  const MAX_LAUNCHES = 10;                // 体験版で起動できる回数
   const PURCHASE_URL = '';                // 製品版の案内ページURL(空なら終了画面にボタンを出さない)
-  const LIMIT = DAYS * 864e5;
-  const KEY = 'takibi_trial_v1', SALT = 'takibi-ember-7c1f';
-  const T = { state: 'checking', left: LIMIT, blocked: () => T.state !== 'ok' };
+  const KEY = 'takibi_trial_v2', SALT = 'takibi-ember-7c1f', SESS = 'takibi_trial_session';
+  const T = { state: 'checking', left: MAX_LAUNCHES, blocked: () => T.state !== 'ok' };
 
   /* 改ざん検知用の簡易チェックサム */
   const sum = s => { let h = 0x811c9dc5; for (const c of s + SALT) { h ^= c.charCodeAt(0); h = Math.imul(h, 16777619) >>> 0; } return h.toString(36); };
-  const pack = r => { const b = `${r.f}.${r.s}.${r.x ? 1 : 0}`; return `${b}.${sum(b)}`; };
+  const pack = r => { const b = `${r.n}.${r.x ? 1 : 0}`; return `${b}.${sum(b)}`; };
   const unpack = v => {
     if (!v || typeof v !== 'string') return null;
-    const p = v.split('.'); if (p.length !== 4) return { bad: true };
-    const b = p.slice(0, 3).join('.'); if (sum(b) !== p[3]) return { bad: true };
-    return { f: +p[0], s: +p[1], x: p[2] === '1' };
+    const p = v.split('.'); if (p.length !== 3) return { bad: true };
+    const b = p.slice(0, 2).join('.'); if (sum(b) !== p[2] || !(+p[0] >= 0)) return { bad: true };
+    return { n: +p[0], x: p[1] === '1' };
   };
 
   /* 保存場所ごとの読み書き(使えない環境では黙って無視) */
@@ -132,11 +131,6 @@ window.TRIAL = (() => {
   const readAll = () => Promise.all(stores.map(s => s.get().catch(() => null)));
   const writeAll = v => Promise.all(stores.map(s => s.set(v).catch(() => {})));
 
-  let rec = null;
-  const fmtLeft = ms => {
-    const h = Math.ceil(ms / 36e5);
-    return h > 24 ? `残り${Math.floor(h / 24)}日${h % 24 ? (h % 24) + '時間' : ''}` : `残り${h}時間`;
-  };
   const paint = () => {
     const badge = document.getElementById('trialBadge'), gate = document.getElementById('trialGate');
     if (!badge || !gate) return;
@@ -145,34 +139,30 @@ window.TRIAL = (() => {
       const buy = document.getElementById('trialBuy');
       if (PURCHASE_URL) { buy.href = PURCHASE_URL; buy.hidden = false; }
     } else if (T.state === 'ok') {
-      badge.hidden = false; badge.textContent = '体験版・' + fmtLeft(T.left);
+      badge.hidden = false;
+      badge.textContent = T.left > 0 ? `体験版・あと${T.left}回起動できます` : '体験版・今回が最後の起動です';
     }
-  };
-  const evaluate = async () => {
-    const now = Math.max(Date.now(), rec.s);      // 時計を戻しても、最後の起動日時より前には戻らない
-    rec.s = now;
-    if (now - rec.f >= LIMIT) rec.x = true;       // 一度終了したら以後ずっと終了扱い
-    T.left = Math.max(0, LIMIT - (now - rec.f));
-    const was = T.state;
-    T.state = rec.x ? 'expired' : 'ok';
-    await writeAll(pack(rec));                    // 欠けた保存場所を復元
-    paint();
-    if (was === 'ok' && T.state === 'expired') window.dispatchEvent(new Event('trial-expired'));
   };
 
   T.ready = (async () => {
     try { await navigator.storage?.persist?.(); } catch (_) {}
     const found = (await readAll()).map(unpack).filter(Boolean);
+    let rec;
     if (found.some(r => r.bad)) {                 // 記録が書き換えられていたら終了扱い
-      rec = { f: 0, s: Date.now(), x: true };
-    } else if (found.length) {
-      rec = { f: Math.min(...found.map(r => r.f)), s: Math.max(...found.map(r => r.s)), x: found.some(r => r.x) };
+      rec = { n: MAX_LAUNCHES + 1, x: true };
     } else {
-      rec = { f: Date.now(), s: Date.now(), x: false };  // 初回起動
+      rec = { n: found.length ? Math.max(...found.map(r => r.n)) : 0, x: found.some(r => r.x) };
+      let sess = null; try { sess = sessionStorage.getItem(SESS); } catch (_) {}
+      if (!rec.x && sess === null) {              // 新しい起動 → 1回数える(再読み込みは数えない)
+        rec.n += 1;
+        try { sessionStorage.setItem(SESS, '1'); } catch (_) {}
+      }
+      if (rec.n > MAX_LAUNCHES) rec.x = true;     // 11回目以降は起動させない
     }
-    await evaluate();
-    setInterval(evaluate, 60e3);                  // 開きっぱなしでも期限が来たら止める
-    document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') evaluate(); });
+    T.state = rec.x ? 'expired' : 'ok';
+    T.left = Math.max(0, MAX_LAUNCHES - rec.n);
+    await writeAll(pack(rec));                    // 欠けた保存場所を復元
+    paint();
     return !T.blocked();
   })();
   document.addEventListener('DOMContentLoaded', paint);
@@ -317,7 +307,7 @@ const reset = () => {
   stopSound(.25); unlock(); wakeUI(); render();
 };
 const start = async () => {
-  if (TRIAL.blocked()) return;           // 体験版: 期間終了後は動かさない
+  if (TRIAL.blocked()) return;           // 体験版: 回数を使い切ったら動かさない
   if (app.classList.contains('is-done')) reset();
   if (running) {
     remain = left(); running = false; clearInterval(tid); stopSound(); unlock();
@@ -339,7 +329,6 @@ const addWood = async () => {
 startBtn.addEventListener('click', start);
 woodBtn.addEventListener('click', addWood);
 resetBtn.addEventListener('click', reset);
-window.addEventListener('trial-expired', reset);   // 使用中に期限が来たら火を消す
 soundBtn.addEventListener('click', () => {
   soundOn = !soundOn; soundBtn.setAttribute('aria-pressed', soundOn); soundBtn.textContent = soundOn ? '音あり' : '音なし';
   if (!soundOn) stopSound(); else if (running) startSound();
