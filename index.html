@@ -96,7 +96,7 @@ background:radial-gradient(circle farthest-corner at 50% 64%,rgba(255,128,36,.3)
    同じ画面での再読み込みは1回に数え、アプリを開き直したとき(新しいセッション)に1回数える。 */
 window.TRIAL = (() => {
   const MAX_LAUNCHES = 10;                // 体験版で起動できる回数
-  const PURCHASE_URL = '';                // 製品版の案内ページURL(空なら終了画面にボタンを出さない)
+  const PURCHASE_URL = 'https://endlesscat.booth.pm/items/9292839'; // 製品版の案内ページURL(空なら終了画面にボタンを出さない)
   const KEY = 'takibi_trial_v2', SALT = 'takibi-ember-7c1f', SESS = 'takibi_trial_session';
   const T = { state: 'checking', left: MAX_LAUNCHES, blocked: () => T.state !== 'ok' };
 
