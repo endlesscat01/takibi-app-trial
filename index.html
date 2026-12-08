@@ -314,24 +314,24 @@ document.addEventListener('visibilitychange', () => { if (running && document.vi
 const finish = () => {
   clearInterval(tid); running = false; remain = 0;
   app.classList.add('is-done'); startBtn.textContent = 'もう一度';
-  stopSound(1.6); unlock(); wakeUI(); render();
+  stopSound(1.6); unlock(); wakeUI(); render(); save();
 };
 const tick = () => { const l = left(); remain = l; render(); if (l <= 0) finish(); };
 const reset = () => {
   clearInterval(tid); running = false; remain = STEP;
   app.classList.remove('is-done'); startBtn.textContent = 'START';
-  stopSound(.25); unlock(); wakeUI(); render();
+  stopSound(.25); unlock(); wakeUI(); render(); save();
 };
 const start = async () => {
   if (TRIAL.blocked()) return;           // 体験版: 回数を使い切ったら動かさない
   if (app.classList.contains('is-done')) reset();
   if (running) {
     remain = left(); running = false; clearInterval(tid); stopSound(); unlock();
-    startBtn.textContent = '再開'; wakeUI(); return;
+    startBtn.textContent = '再開'; wakeUI(); save(); return;
   }
   running = true; endAt = Date.now() + remain * 1000;
   startBtn.textContent = '一時停止';
-  tid = setInterval(tick, 250); tick(); lock(); wakeUI(); await startSound();
+  needSound = false; tid = setInterval(tick, 250); tick(); lock(); wakeUI(); save(); await startSound();
 };
 // 薪をくべる: 5分延長(終了後なら点火し直す)
 const addWood = async () => {
@@ -340,7 +340,7 @@ const addWood = async () => {
   if (app.classList.contains('is-done')) { flare = .5; await start(); }
   else if (running) { endAt += STEP * 1000; flare = .5; }
   else { remain += STEP; flare = .5; }
-  burst(r.left + r.width / 2, r.top, 12, true); render(); wakeUI(); showTime(false);
+  burst(r.left + r.width / 2, r.top, 12, true); render(); wakeUI(); showTime(false); save();
 };
 startBtn.addEventListener('click', start);
 woodBtn.addEventListener('click', addWood);
@@ -348,8 +348,48 @@ resetBtn.addEventListener('click', reset);
 soundBtn.addEventListener('click', () => {
   soundOn = !soundOn; soundBtn.setAttribute('aria-pressed', soundOn); soundBtn.textContent = soundOn ? '音あり' : '音なし';
   if (!soundOn) stopSound(); else if (running) startSound();
+  save();
 });
+
+/* ========== タイマーの保存と復元 ==========
+   Android の「ショートカット」はアイコンを押すたびにページが読み込み直されるので、状態を端末に保存する */
+const SAVE_KEY = 'takibi_trial_timer_v1', KEEP = 12 * 60 * 60 * 1000;   // 12時間以上たった状態は引き継がない
+let ready = false, stale = false, needSound = false;
+function save() {
+  if (!ready) return;
+  stale = false;
+  try { localStorage.setItem(SAVE_KEY, JSON.stringify({ at: Date.now(), running, endAt, remain, label: startBtn.textContent, done: app.classList.contains('is-done'), soundOn })); } catch (_) {}
+}
+function restore() {
+  ready = true; stale = false;
+  let s = null; try { s = JSON.parse(localStorage.getItem(SAVE_KEY)); } catch (_) {}
+  if (!s) return;
+  const now = Date.now();
+  if (now - (s.running ? s.endAt : s.at) > KEEP) { reset(); return; }
+  soundOn = s.soundOn !== false; soundBtn.setAttribute('aria-pressed', soundOn); soundBtn.textContent = soundOn ? '音あり' : '音なし';
+  clearInterval(tid); app.classList.remove('is-done');
+  running = s.running && s.endAt > now;
+  if (running) {                          // 閉じている間も時間は進んでいる
+    endAt = s.endAt; remain = left(); startBtn.textContent = '一時停止'; tid = setInterval(tick, 250); lock();
+    if (A) startSound(); else needSound = true;   // 開き直した直後の音は、画面に触れるまで鳴らせない
+  } else if (s.running || s.done) {        // 閉じている間に終了した
+    remain = 0; app.classList.add('is-done'); startBtn.textContent = 'もう一度';
+  } else {
+    remain = s.remain; startBtn.textContent = s.label;
+  }
+  render(); wakeUI(); save();
+}
+document.addEventListener('pointerup', () => { if (needSound && running) { needSound = false; startSound(); } });
+// 古いタブが残っていた場合: 後から開いた方に引き継ぎ、古い方は止める(音が重ならないように)
+addEventListener('storage', e => {
+  if (e.key !== SAVE_KEY) return;
+  stale = true; running = false; clearInterval(tid); stopSound(); unlock();
+});
+document.addEventListener('visibilitychange', () => { if (stale && document.visibilityState === 'visible') restore(); });
+document.addEventListener('pointerdown', () => { if (stale) restore(); }, true);
+
 render();
+TRIAL.ready.then(ok => { if (ok) restore(); });   // 体験版: 起動回数の確認後に復元
 })();
 </script>
 </body>
