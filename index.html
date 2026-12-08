@@ -183,7 +183,7 @@ const app = $('app'), stage = $('stage'), embers = $('embers'), timeEl = $('time
 const startBtn = $('start'), woodBtn = $('wood'), soundBtn = $('soundBtn'), resetBtn = $('reset');
 const STEP = 300;                       // 初期時間・薪1本あたり(秒) = 5分
 const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
-let remain = STEP, endAt = 0, tid = null, running = false, soundOn = true, wake = null;
+let remain = STEP, endAt = 0, tid = null, running = false, soundOn = true, wake = null, blocked = false;   // blocked: 開き直した直後でブラウザが音を止めている
 
 /* ========== 画面の明滅: 残り時間が減るほど小さく・穏やかに ========== */
 let fk = 1, es = 1, ph = 0, flare = 0, last = performance.now();
@@ -238,7 +238,7 @@ const showTime = hold => {
 let idleT = 0;
 const wakeUI = () => {
   app.classList.remove('idle'); clearTimeout(idleT);
-  if (running) idleT = setTimeout(() => app.classList.add('idle'), 4000);
+  if (running && !blocked) idleT = setTimeout(() => app.classList.add('idle'), 4000);
 };
 // パネルが消えている時のタップは「表示するだけ」にして、直後の click はボタンに届けない
 let wakeOnly = false;
@@ -294,7 +294,10 @@ const startSound = async () => {
   A.master.gain.cancelScheduledValues(A.ctx.currentTime);
   A.master.gain.setTargetAtTime(2.2, A.ctx.currentTime, .8);
 };
+const paintSound = () => { soundBtn.setAttribute('aria-pressed', soundOn); soundBtn.textContent = !soundOn ? '音なし' : blocked ? '音を再開' : '音あり'; };
+const unblock = () => { if (!blocked) return; blocked = false; paintSound(); wakeUI(); save(); };
 const stopSound = (tc = .5) => {
+  if (blocked) { blocked = false; paintSound(); }
   if (!A) return;
   A.master.gain.cancelScheduledValues(A.ctx.currentTime);
   A.master.gain.setTargetAtTime(0, A.ctx.currentTime, tc);
@@ -345,8 +348,11 @@ const addWood = async () => {
 startBtn.addEventListener('click', start);
 woodBtn.addEventListener('click', addWood);
 resetBtn.addEventListener('click', reset);
+let tappedBlocked = false;
+soundBtn.addEventListener('pointerdown', () => { tappedBlocked = blocked; });
 soundBtn.addEventListener('click', () => {
-  soundOn = !soundOn; soundBtn.setAttribute('aria-pressed', soundOn); soundBtn.textContent = soundOn ? '音あり' : '音なし';
+  if (tappedBlocked || blocked) { tappedBlocked = false; startSound(); return; }
+  soundOn = !soundOn; paintSound();
   if (!soundOn) stopSound(); else if (running) startSound();
   save();
 });
@@ -366,23 +372,30 @@ function restore() {
   if (!s) return;
   const now = Date.now();
   if (now - (s.running ? s.endAt : s.at) > KEEP) { reset(); return; }
-  soundOn = s.soundOn !== false; soundBtn.setAttribute('aria-pressed', soundOn); soundBtn.textContent = soundOn ? '音あり' : '音なし';
+  soundOn = s.soundOn !== false; blocked = false; paintSound();
   clearInterval(tid); app.classList.remove('is-done');
   running = s.running && s.endAt > now;
   if (running) {                          // 閉じている間も時間は進んでいる
     endAt = s.endAt; remain = left(); startBtn.textContent = '一時停止'; tid = setInterval(tick, 250); lock();
-    if (A) startSound(); else needSound = true;   // 開き直した直後の音は、画面に触れるまで鳴らせない
+    needSound = !A;
+    if (soundOn) {                         // まず自動で鳴らす。ブラウザに止められたら「音を再開」を出す
+      blocked = true;
+      startSound().then(() => { if (A?.ctx.state === 'running') unblock(); });
+      if (A) A.ctx.onstatechange = () => { if (A.ctx.state === 'running') unblock(); };
+      setTimeout(paintSound, 600);
+    }
   } else if (s.running || s.done) {        // 閉じている間に終了した
     remain = 0; app.classList.add('is-done'); startBtn.textContent = 'もう一度';
   } else {
     remain = s.remain; startBtn.textContent = s.label;
   }
-  render(); wakeUI(); save();
+  render(); wakeUI(); if (!blocked) save();
 }
 document.addEventListener('pointerup', () => { if (needSound && running) { needSound = false; startSound(); } });
 // 古いタブが残っていた場合: 後から開いた方に引き継ぎ、古い方は止める(音が重ならないように)
 addEventListener('storage', e => {
   if (e.key !== SAVE_KEY) return;
+  try { const v = JSON.parse(e.newValue); if (v.done && running && v.endAt === endAt) return; } catch (_) {}   // 同じタイマーの終了は自分で処理する
   stale = true; running = false; clearInterval(tid); stopSound(); unlock();
 });
 document.addEventListener('visibilitychange', () => { if (stale && document.visibilityState === 'visible') restore(); });
